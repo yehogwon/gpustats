@@ -532,7 +532,9 @@ def main():
             if (text, width, height) != shown:  # the clock in the title redraws it every second
                 shown = text, width, height
                 if tty:
-                    sys.stdout.write("\x1b[H" + "\x1b[K\n".join(text[:height]) + "\x1b[K\x1b[J")
+                    # erase each line before writing it: erasing after a full-width line takes its last column
+                    rows = text[:height]
+                    sys.stdout.write("\x1b[H" + "\n".join("\x1b[2K" + r for r in rows) + ("\n\x1b[J" if len(rows) < height else ""))
                 else:
                     sys.stdout.write("\n".join(text) + "\n\n")
                 sys.stdout.flush()
