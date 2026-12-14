@@ -49,7 +49,7 @@ while :; do
             [ -z "$apps" ] || printf '%s\n' "$apps"
             pids=$(printf '%s\n' "$apps" | awk -F ', *' 'NF == 3 { print $2 }' | sort -u)
             echo @@ps
-            [ -z "$pids" ] || ps -o pid=,user:32=,args= -p "$(echo $pids | tr ' ' ,)" 2> /dev/null | cut -c 1-1000
+            [ -z "$pids" ] || ps -o pid=,etimes=,user:32=,args= -p "$(echo $pids | tr ' ' ,)" 2> /dev/null | cut -c 1-1000
         else
             echo 'nvidia-smi not found'
         fi
@@ -99,16 +99,17 @@ def parse(sections):
              "temp": number(f[6]), "power": number(f[7]), "limit": number(f[8]), "procs": []}
         gpus.append(g)
         by_uuid[f[1]] = g
-    ps = {}
+    ps = {}  # pid: (user, command, seconds since it started)
     for line in sections.get("ps", []):
-        f = line.split(None, 2)
-        if len(f) >= 2:
-            ps[f[0]] = (f[1], f[2] if len(f) == 3 else "")
+        f = line.split(None, 3)
+        if len(f) >= 3:
+            ps[f[0]] = (f[2], f[3] if len(f) == 4 else "", number(f[1]))
     for line in sections.get("app", []):
         f = [x.strip() for x in line.split(",")]
         if len(f) == 3 and f[0] in by_uuid:
-            user, cmd = ps.get(f[1], ("?", ""))
-            by_uuid[f[0]]["procs"].append({"pid": f[1], "mem": number(f[2]), "user": user, "cmd": cmd})
+            user, cmd, elapsed = ps.get(f[1], ("?", "", None))
+            by_uuid[f[0]]["procs"].append({"pid": f[1], "mem": number(f[2]), "user": user, "cmd": cmd,
+                                           "elapsed": elapsed})
     load = (sections.get("load") or [""])[0].split()[:1]
     return {"gpus": gpus, "load": load[0] if load else None}
 
@@ -216,6 +217,18 @@ def gib(mib):
     return "%.1f" % (mib / 1024) if mib is not None else "?"
 
 
+def duration(secs):
+    """Time since a process started: 42:10, 3:02:15, or 2d 03:02 from a day on."""
+    if secs is None:
+        return "–"
+    d, s = divmod(int(secs), 86400)
+    h, s = divmod(s, 3600)
+    m, s = divmod(s, 60)
+    if d:
+        return "%dd %02d:%02d" % (d, h, m)
+    return "%d:%02d:%02d" % (h, m, s) if h else "%d:%02d" % (m, s)
+
+
 def short_name(name):
     return re.sub(r"^(NVIDIA )?(GeForce )?", "", name)
 
@@ -271,11 +284,13 @@ def host_lines(target, collapsed, view, interval, now, width, spin):
                         ("  %s/%sW" % ("%.0f" % g["power"] if g["power"] is not None else "–",
                                        "%.0f" % g["limit"] if g["limit"] is not None else "–"), FAINT)])
     procs = [(g, pr) for g in gpus for pr in g["procs"]]
-    if procs:
-        lines.append([])
+    if procs:  # column labels, as wide as the rows below them
+        lines.append([("  GPU", FAINT), ("%8s  " % "PID", FAINT), ("%-12s " % "USER", FAINT),
+                      ("%7s  " % "MEM", FAINT), ("%9s  " % "TIME", FAINT), ("COMMAND", FAINT)])
     for g, pr in procs:
         lines.append([("  %2s " % g["index"], FAINT), ("%8s  " % pr["pid"], FAINT), ("%-12s " % pr["user"][:12], TEXT),
-                      ("%6sG  " % gib(pr["mem"]), LIGHT), (short_cmd(pr["cmd"]), LIGHT)])
+                      ("%6sG  " % gib(pr["mem"]), LIGHT), ("%9s  " % duration(pr["elapsed"]), LIGHT),
+                      (short_cmd(pr["cmd"]), LIGHT)])
     return lines
 
 
