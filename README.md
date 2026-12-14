@@ -11,7 +11,7 @@ uv run gpustats.py                 # or ./gpustats.py; standard library only
 uv run gpustats.py --interval 5    # seconds between samples (default 2)
 ```
 
-Keys: ↑↓ or j/k move, `a` add a host, `d` remove it, space collapse it, `q` quit.
+Keys: ↑↓ or j/k move, ←→ scroll the process commands (`0` back), `a` add a host, `d` remove it, space collapse it, `q` quit.
 
 Hosts are ssh config names (`gpu1`) or chains (`login>node3` runs `ssh node3` on login). They are
 kept in `~/.config/gpustats/hosts.json` (`--hosts` for another file); an edit to it by hand

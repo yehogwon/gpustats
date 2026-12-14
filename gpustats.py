@@ -11,7 +11,7 @@ this) show at once. Each host gets one ssh session that streams a record every i
 backoff when it drops.
 
   uv run gpustats.py [--interval SECONDS] [--hosts PATH]
-  keys: ↑↓ or j/k move, a add, d remove, space collapse, q quit
+  keys: ↑↓ or j/k move, ←→ scroll commands, a add, d remove, space collapse, q quit
 """
 import argparse
 import json
@@ -239,8 +239,9 @@ def short_cmd(cmd):
     return (os.path.basename(prog) + " " + rest).strip()
 
 
-def host_lines(target, collapsed, view, interval, now, width, spin):
-    """A card: a title rule naming the host and how it is, then its GPUs and their processes."""
+def host_lines(target, collapsed, view, interval, now, width, spin, hscroll):
+    """A card: a title rule naming the host and how it is, then its GPUs and their processes,
+    their commands shifted left by hscroll columns."""
     record, at, status, error = view
     gpus = record.get("gpus", []) if record else []
     title = [("▸ " if collapsed else "▾ ", FAINT), (target, bold(TEXT))]
@@ -288,9 +289,10 @@ def host_lines(target, collapsed, view, interval, now, width, spin):
         lines.append([("  GPU", FAINT), ("%8s  " % "PID", FAINT), ("%-12s " % "USER", FAINT),
                       ("%7s  " % "MEM", FAINT), ("%9s  " % "TIME", FAINT), ("COMMAND", FAINT)])
     for g, pr in procs:
+        cmd = short_cmd(pr["cmd"])
         lines.append([("  %2s " % g["index"], FAINT), ("%8s  " % pr["pid"], FAINT), ("%-12s " % pr["user"][:12], TEXT),
-                      ("%6sG  " % gib(pr["mem"]), LIGHT), ("%9s  " % duration(pr["elapsed"]), LIGHT),
-                      (short_cmd(pr["cmd"]), LIGHT)])
+                      ("%6sG  " % gib(pr["mem"]), LIGHT), ("%9s  " % duration(pr["elapsed"]), LIGHT)]
+                     + ([("‹", FAINT), (cmd[hscroll:], LIGHT)] if hscroll else [(cmd, LIGHT)]))
     return lines
 
 
@@ -361,11 +363,13 @@ def signature(path):
 class Keys:
     """Keys typed while the view runs: moving the highlight, and adding, removing, collapsing hosts."""
 
-    HELP = [("↑↓", "move"), ("a", "add"), ("d", "remove"), ("space", "collapse"), ("q", "quit")]
+    STEP = 8  # columns per ←→
+    HELP = [("↑↓", "move"), ("←→", "scroll"), ("a", "add"), ("d", "remove"), ("space", "collapse"), ("q", "quit")]
 
     def __init__(self, path, interval):
         self.path, self.interval = path, interval
         self.selected = None  # the highlighted target
+        self.hscroll = 0      # columns the process commands are shifted left by
         self.mode = None      # None, "add" (typing a host) or "remove" (asking y/n)
         self.text = ""
         self.message, self.message_at = "", 0
@@ -413,6 +417,12 @@ class Keys:
             i = ids.index(self.selected) if self.selected in ids else 0
             i += -1 if key in ("\x1b[A", "k") else 1
             self.selected = ids[min(max(i, 0), len(ids) - 1)]
+        elif key in ("\x1b[D", "\x1bOD"):
+            self.hscroll = max(self.hscroll - self.STEP, 0)
+        elif key in ("\x1b[C", "\x1bOC"):
+            self.hscroll += self.STEP  # main stops it at the longest command
+        elif key in ("0", "\x1b[H", "\x1bOH", "\x1b[1~", "\x1b[7~"):  # 0 or Home
+            self.hscroll = 0
         elif key == "a":
             self.mode, self.text = "add", ""
         elif key == "d" and self.selected in ids:
@@ -456,7 +466,7 @@ def read_keys(fd, timeout):
     if not select.select([fd], [], [], timeout)[0]:
         return []
     data = os.read(fd, 64).decode(errors="replace")
-    return re.findall(r"\x1b\[[0-9;]*[A-Za-z]|\x1bO[A-Za-z]|[\s\S]", data)
+    return re.findall(r"\x1b\[[0-9;]*[A-Za-z~]|\x1bO[A-Za-z]|[\s\S]", data)
 
 
 def main():
@@ -514,6 +524,9 @@ def main():
             now = time.time()
             width, height = shutil.get_terminal_size()
             views = {t: hosts[t].view() for t, _ in layout}
+            longest = max((len(short_cmd(pr["cmd"])) for v in views.values() if v[0]
+                           for g in v[0].get("gpus", []) for pr in g["procs"]), default=0)
+            keys.hscroll = min(keys.hscroll, max(longest - 1, 0) // Keys.STEP * Keys.STEP)
             spin = SPINNER[int(now * 5) % len(SPINNER)]
             header = [rule_header(views, args.interval, width), [("─" * width, RULE_FIRM)]]
             body, fills, top, bottom = [], set(), 0, 0
@@ -526,7 +539,7 @@ def main():
                 if tty and t == keys.selected:
                     top = len(body)
                     fills.add(top)  # the highlight: a navy title row
-                lines = host_lines(t, collapsed, views[t], args.interval, now, width, spin)
+                lines = host_lines(t, collapsed, views[t], args.interval, now, width, spin, keys.hscroll)
                 if tty and t == keys.selected:
                     bottom = top + len(lines)
                 body += lines
